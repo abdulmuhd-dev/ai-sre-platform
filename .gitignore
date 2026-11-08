@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+venv/
+.venv/
+.git
+*.egg-info/
+
+# Environment — NEVER commit this
+.env
+
+# Vector DB — too large for git
+chroma_db/
+
+# OS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+.coverage
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+k8s/secret.yml
+coverage.xml
+terraform/infrastructure/resources_import.sh
+terraform/infrastructure/remove_resources.sh
