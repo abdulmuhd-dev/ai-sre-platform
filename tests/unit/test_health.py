@@ -21,3 +21,13 @@ def test_json_formatter_outputs_valid_json():
     parsed = json.loads(JsonFormatter().format(record))
     assert parsed["message"] == "hello"
     assert parsed["level"] == "INFO"
+
+
+def test_json_formatter_includes_exception():
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        import sys
+        record = logging.LogRecord("test", logging.ERROR, "", 0, "failed", None, sys.exc_info())
+    parsed = json.loads(JsonFormatter().format(record))
+    assert "ValueError: boom" in parsed["exception"]
