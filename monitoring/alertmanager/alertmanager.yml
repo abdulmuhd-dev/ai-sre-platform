@@ -1,0 +1,12 @@
+route:
+  receiver: ai-sre-webhook
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 2m
+
+receivers:
+  - name: ai-sre-webhook
+    webhook_configs:
+      - url: http://api:8000/webhooks/alertmanager
+        send_resolved: true
