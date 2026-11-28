@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
+from dataclasses import dataclass
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func, text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, Integer, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -9,6 +10,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 class Base(DeclarativeBase):
     pass
 
+class IncidentStatus:
+    OPEN = "open"
+    MONITORING = "monitoring"
+    CLOSED = "closed"
 
 class Incident(Base):
     __tablename__ = "incidents"
@@ -20,7 +25,10 @@ class Incident(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
     labels: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    alert_resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[str | None] = mapped_column(String(255))
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -33,7 +41,7 @@ class Incident(Base):
             "uq_open_incident_per_group",
             "group_key",
             unique=True,
-            postgresql_where=text("status <> 'resolved'"),
+            postgresql_where=text("status <> 'closed'"),
         ),
     )
 

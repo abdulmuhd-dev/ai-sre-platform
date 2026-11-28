@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 import pytest
+import uuid
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -46,21 +47,107 @@ def test_repeat_notification_does_not_duplicate(client):
     assert count(AlertEvent) == 2
 
 
-def test_resolved_closes_incident(client):
-    client.post("/webhooks/alertmanager", json=payload())
-    response = client.post("/webhooks/alertmanager", json=payload("resolved"))
-    assert response.get_json()["action"] == "resolved"
+def state():
     with get_session() as s:
-        incident = s.scalar(select(Incident))
-        assert incident.status == "resolved"
-        assert incident.resolved_at is not None
+        i = s.scalar(select(Incident))
+        return i.status, i.reopen_count, i.alert_resolved_at, i.closed_at, i.closed_by
 
 
-def test_same_alert_after_resolution_is_a_new_incident(client):
-    client.post("/webhooks/alertmanager", json=payload())
-    client.post("/webhooks/alertmanager", json=payload("resolved"))
-    client.post("/webhooks/alertmanager", json=payload())
+def fire(client):
+    return client.post("/webhooks/alertmanager", json=payload())
+
+
+def resolve(client):
+    return client.post("/webhooks/alertmanager", json=payload("resolved"))
+
+
+def test_resolved_moves_incident_to_monitoring(client):
+    fire(client)
+    assert resolve(client).get_json()["action"] == "monitoring"
+    status, _, alert_resolved_at, closed_at, _ = state()
+    assert status == "monitoring"
+    assert alert_resolved_at is not None
+    assert closed_at is None
+
+
+def test_duplicate_resolved_changes_nothing(client):
+    fire(client)
+    resolve(client)
+    before = state()
+    assert resolve(client).get_json()["action"] == "updated"
+    assert state() == before
+    assert count(AlertEvent) == 3
+
+
+def test_refire_during_monitoring_reopens_same_incident(client):
+    fire(client)
+    resolve(client)
+    assert fire(client).get_json()["action"] == "reopened"
+    status, reopen_count, alert_resolved_at, _, _ = state()
+    assert (status, reopen_count, alert_resolved_at) == ("open", 1, None)
+    assert count(Incident) == 1
+
+
+def test_close_from_monitoring(client):
+    incident_id = fire(client).get_json()["incident_id"]
+    resolve(client)
+    response = client.post(f"/incidents/{incident_id}/close", json={"closed_by": "flash"})
+    assert response.status_code == 200
+    status, _, _, closed_at, closed_by = state()
+    assert (status, closed_by) == ("closed", "flash")
+    assert closed_at is not None
+
+
+def test_cannot_close_while_alert_is_firing(client):
+    incident_id = fire(client).get_json()["incident_id"]
+    response = client.post(f"/incidents/{incident_id}/close", json={"closed_by": "flash"})
+    assert response.status_code == 409
+    assert state()[0] == "open"
+
+
+def test_close_is_idempotent(client):
+    incident_id = fire(client).get_json()["incident_id"]
+    resolve(client)
+    client.post(f"/incidents/{incident_id}/close", json={"closed_by": "flash"})
+    response = client.post(f"/incidents/{incident_id}/close", json={"closed_by": "flash"})
+    assert response.status_code == 200
+    assert response.get_json()["action"] == "already_closed"
+
+
+def test_close_unknown_incident_returns_404(client):
+    response = client.post(f"/incidents/{uuid.uuid4()}/close", json={"closed_by": "flash"})
+    assert response.status_code == 404
+
+
+def test_close_requires_closed_by(client):
+    response = client.post(f"/incidents/{uuid.uuid4()}/close", json={})
+    assert response.status_code == 400
+
+
+def test_alert_after_close_creates_new_incident(client):
+    incident_id = fire(client).get_json()["incident_id"]
+    resolve(client)
+    client.post(f"/incidents/{incident_id}/close", json={"closed_by": "flash"})
+    assert fire(client).get_json()["action"] == "created"
     assert count(Incident) == 2
+
+
+def test_database_allows_new_incident_after_close():
+    now = datetime.now(timezone.utc)
+    with get_session() as s:
+        s.add(Incident(group_key="g", title="a", status="closed", started_at=now))
+        s.add(Incident(group_key="g", title="b", started_at=now))
+        s.commit()  # no error: closed incidents don't count
+
+
+def test_database_rejects_second_incident_while_monitoring():
+    now = datetime.now(timezone.utc)
+    with get_session() as s:
+        s.add(Incident(group_key="g", title="a", status="monitoring", started_at=now))
+        s.commit()
+        s.add(Incident(group_key="g", title="b", started_at=now))
+        with pytest.raises(IntegrityError):
+            s.commit()
 
 
 def test_resolved_for_unknown_group_is_ignored(client):
@@ -95,14 +182,14 @@ def test_losing_the_insert_race_falls_back_to_existing_incident(monkeypatch):
     with get_session() as s:
         svc.process_alertmanager_payload(s, payload(), set())
 
-    real = svc._open_incident
+    real = svc._active_incident
     calls = {"n": 0}
 
     def blind_first_lookup(session, group_key):
         calls["n"] += 1
         return None if calls["n"] == 1 else real(session, group_key)
 
-    monkeypatch.setattr(svc, "_open_incident", blind_first_lookup)
+    monkeypatch.setattr(svc, "_active_incident", blind_first_lookup)
     with get_session() as s:
         result = svc.process_alertmanager_payload(s, payload(), set())
 
