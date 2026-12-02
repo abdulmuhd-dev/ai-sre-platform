@@ -11,15 +11,24 @@ from app.services import incident_service as svc
 
 GROUP = '{}:{alertname="InstanceDown"}'
 
-
-def payload(status="firing", group=GROUP, alertname="InstanceDown"):
+def payload(status="firing", group=GROUP, alertname="InstanceDown", extra=()):
     ends = "0001-01-01T00:00:00Z" if status == "firing" else "2026-11-11T13:15:00Z"
+    alerts = [
+        {
+            "status": status,
+            "labels": {"alertname": name, "severity": sev, "service": "loki"},
+            "startsAt": "2026-11-11T13:08:34.308123456Z",
+            "endsAt": ends,
+        }
+        for name, sev in [(alertname, "critical"), *extra]
+    ]
     return {
         "status": status,
         "groupKey": group,
-        "commonLabels": {"alertname": alertname, "severity": "critical", "job": "loki"},
-        "commonAnnotations": {"summary": "loki is down"},
-        "alerts": [{"status": status, "startsAt": "2026-11-11T13:08:34.308123456Z", "endsAt": ends}],
+        "groupLabels": {"service": "loki"},
+        "commonLabels": {"service": "loki"},
+        "commonAnnotations": {"summary": "loki is down"} if not extra else {},
+        "alerts": alerts,
     }
 
 
@@ -27,6 +36,21 @@ def count(model):
     with get_session() as s:
         return s.scalar(select(func.count()).select_from(model))
 
+def test_alerts_for_one_service_become_one_incident(client):
+    body = payload(extra=[("ScrapeFailing", "warning")])
+    assert client.post("/webhooks/alertmanager", json=body).get_json()["action"] == "created"
+    with get_session() as s:
+        incident = s.scalar(select(Incident))
+        assert incident.title == "loki: InstanceDown, ScrapeFailing"
+        assert incident.severity == "critical"  # highest of the group
+    assert count(Incident) == 1
+
+
+def test_group_is_ignored_only_if_every_alert_is_ignorable(client):
+    only_watchdog = payload(alertname="Watchdog")
+    mixed = payload(alertname="Watchdog", extra=[("InstanceDown", "critical")])
+    assert client.post("/webhooks/alertmanager", json=only_watchdog).get_json()["action"] == "ignored"
+    assert client.post("/webhooks/alertmanager", json=mixed).get_json()["action"] == "created"
 
 def test_firing_creates_incident(client):
     response = client.post("/webhooks/alertmanager", json=payload())

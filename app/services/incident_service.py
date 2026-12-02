@@ -30,10 +30,33 @@ def _times(alerts: list[dict], key: str) -> list[datetime]:
     return [t for a in alerts if (t := _parse_time(a.get(key)))]
 
 
+SEVERITY_RANK = {"critical": 3, "warning": 2, "info": 1}
+
+
+def _alertnames(payload: dict) -> list[str]:
+    return sorted({a.get("labels", {}).get("alertname", "unknown") for a in payload.get("alerts", [])})
+
+
+def _severity(payload: dict) -> str:
+    levels = [a.get("labels", {}).get("severity", "unknown") for a in payload.get("alerts", [])]
+    return max(levels, key=lambda s: SEVERITY_RANK.get(s, 0), default="unknown")
+
+
+def _title(payload: dict) -> str:
+    names = _alertnames(payload)
+    summary = payload.get("commonAnnotations", {}).get("summary")
+    if len(names) == 1 and summary:
+        return summary[:255]
+    service = payload.get("groupLabels", {}).get("service")
+    prefix = f"{service}: " if service else ""
+    return (prefix + ", ".join(names))[:255]  # the column is 255 chars
+
 def process_alertmanager_payload(session: Session, payload: dict, ignored: set[str]) -> Result:
     labels = payload.get("commonLabels", {})
-    if labels.get("alertname") in ignored:
+    names = set(_alertnames(payload))
+    if names and names <= ignored:
         return Result("ignored")
+    labels = {**payload.get("commonLabels", {}), **payload.get("groupLabels", {})}
     if payload["status"] == "firing":
         return _handle_firing(session, payload, labels)
     return _handle_resolved(session, payload)
@@ -57,8 +80,8 @@ def _handle_firing(session: Session, payload: dict, labels: dict) -> Result:
         starts = _times(payload.get("alerts", []), "startsAt")
         incident = Incident(
             group_key=group_key,
-            title=payload.get("commonAnnotations", {}).get("summary") or labels.get("alertname", "unknown"),
-            severity=labels.get("severity", "unknown"),
+            title=_title(payload),
+            severity=_severity(payload),
             labels=labels,
             started_at=min(starts) if starts else datetime.now(timezone.utc),
         )

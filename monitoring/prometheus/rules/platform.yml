@@ -13,5 +13,7 @@ groups:
         for: 1m
         labels:
           severity: critical
+          service: "{{ $labels.job }}"
+          namespace: local
         annotations:
           summary: "{{ $labels.job }} on {{ $labels.instance }} is down"
